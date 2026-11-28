@@ -389,6 +389,172 @@ F2 单独成文件，是因为它是「日文 hunspell」视角：head 是中文
 「中日汉字转换 → Japanese Shinjitai」，两者互补：`ja_JP.txt` 负责 OpenCC 补不到的
 简体 head 与词级替换。
 
+## 验证：不要用本机 hunspell CLI 判断中文（≤1.7.3）
+
+本机 hunspell 1.7.2 的 `-a` / `-l` / `-m` / `-s` 对汉字不可信：
+`printf '发\n' | hunspell -d zh_CN -m` 无输出，`-a` 只回一个空行，加
+`-i UTF-8` 也一样。这是两处独立的问题，都在 1.7.4 修复；但 Debian 13、
+Ubuntu 24.04 等发行版仍是 1.7.2。
+
+### 1. 空输出：分词器不认区间内的汉字（≤1.7.3）
+
+`TextParser::next_token()` 用 `is_wordchar()` 判词边界，UTF-8 路径最终查
+`unicodeisalpha()` → `utf_tbl[c].cletter`。≤1.7.3 的 `utf_info.hxx` 由
+UnicodeData.txt 直接生成，没有展开 `<CJK Ideograph, First/Last>` 区间：
+只有区间端点（如 `一` U+4E00、`㐀` U+3400）的 `cletter` 是 true，区间内部的
+字（如 `年` U+5E74）全是 false，整词被当成非词字符丢掉。
+
+```text
+printf '一\n年\n' | hunspell -d … -a
+# 一 → *
+# 年 → 空行
+```
+
+旁证：给 `.aff` 加 `WORDCHARS 年`，同一个 1.7.2 立刻能输出 `年 st:…`，与
+`io_enc` / `ui_enc` 无关。修复是 `4ad885b`（`utf_info` 改为分页表、展开
+First/Last 区间并刷新到 Unicode 16.0），首个包含它的 release 是 **1.7.4**。
+
+### 2. 词与词干编码不一致（#186，≤1.7.3）
+
+`-m` / `-s` 把输入词按 `io_enc` 原样打印，却把 `stem()` 的结果从 `dic_enc`
+转到 `ui_enc`。当 `-i` 与 locale 不同时，词干会乱码或为空：
+
+```text
+LC_ALL=C printf '年\n' | hunspell -d … -m -i UTF-8
+# error - iconv: ANSI_X3.4-1968 -> UTF-8
+# 年  st:          ← 词干丢了
+```
+
+修复是 `8d53903`（Resolves #186），同样首见于 **1.7.4**。
+
+| hunspell | CLI 汉字 | #1171 同 head 去重 |
+|---|---|---|
+| ≤ 1.7.3 | 坏（分词 + 编码） | 无 |
+| 1.7.4 – 1.7.6 | 已修 | 仍有 |
+| ≥ 含 `cca6830`（1.7.7+） | 已修 | 已修 |
+
+### 验证方式
+
+与 `hunspell_ja_JP` 相同，只认库 API 或实际查词结果：
+
+1. `../mazegaki-dic/tools/hunspell_probe <aff> <dic>`（libhunspell API，
+   输出 `词<TAB>spell<TAB>st...`）。实测 1.7.2：
+
+   ```text
+   发	1	發;髮
+   ```
+
+2. 直接调用 libhunspell 的 `spell()` / `analyze()` / `stem()`；
+3. 词悦 / GoldenDict-ng 的实际查词行为。
+
+不要根据 CLI 的 `spell` / `stem` / `analyze` 输出或是否报错，判断 `.aff`
+是否解析成功、`st:` 是否生效。非 BMP 的小篆字在 CLI 下更不可能被分词
+（`WORDCHARS` 只收 BMP），验证必须走 API。
+
+## 小篆（zh_SEAL，实验性）
+
+`zh_SEAL.dic` / `zh_SEAL.aff` 负责今文字（简体、繁体）与 Unicode 18.0
+小篆区块（U+3D000..U+3FC3F，11,328 字）的互转，并附「日本新字体 → 小篆」
+单向。框架先搭好：桥不完整时也能生成，OpenCC 后续补全后重跑即可。
+
+### 数据分层
+
+| 层 | 来源 | 说明 |
+|---|---|---|
+| 篆 → 隸定 | OpenCC `SealCharacters.txt` | UCD `kSEAL_MCJK`，一字一目标，最稳定 |
+| 今 → 隸定 | OpenCC `SealVariants.txt` | 人工审过，当前约 1,080 条，随 OpenCC 增长 |
+| 额外桥 | 本仓库 `seal_bridge.json` | 可选补丁，`--bridge-mode extended` 才读；默认留空，等 OpenCC 上游 |
+| 简繁 | OpenCC `TSCharacters.txt` | 逐字繁 → 简，不做词组消歧 |
+| 日本新字体 | `jp_shinjitai.json` 的 `chars` | 1:1 新字体 → 旧字体，只写单向 |
+
+桥是**数据**，不是代码。OpenCC 以后补上 `參→曑`、`乘→𣔕` 这类对应后，
+直接重跑生成链；手工桥可以整份删掉。
+
+### 生成
+
+```bash
+# 安全模式：只用 OpenCC 现有的 SealVariants
+python3 build_seal_data.py --opencc-data ../OpenCC/data/dictionary
+python3 generate_seal_dic.py
+python3 verify_seal.py
+
+# 兼容表意文字（词悦输入兼容形时用）
+python3 generate_seal_dic.py --compat input
+# 或：再让篆命中只有兼容形词头的辞典
+python3 generate_seal_dic.py --compat both
+
+# 叠加手工桥（seal_bridge.json）
+python3 build_seal_data.py --opencc-data ../OpenCC/data/dictionary --bridge-mode extended
+```
+
+`safe` 模式当前产出：11,328 篆字、14,294 个现代字、282 个日本新字体、
+29,357 条，`zh_SEAL.dic` 约 371 KB。`--compat input` 为 30,058 条，
+`--compat both` 为 30,759 条。
+
+### 已知缺口
+
+- `SealVariants` 没桥的字，safe 模式转不了：`參→曑`、`乘→𣔕`、
+  `賣→𧶠`、`奧→隩`、`峽→陜`、`廳→聽`、`擔→儋`、`囑→屬` 等。
+  `seal2t` 也只能回到隸定（`曑`/`𣔕`/`𧶠`），回不到标准字。
+  这一层先等 OpenCC 上游；确实需要时再往 `seal_bridge.json` 里按《說文》
+  逐条加，`extended` 模式会生效。
+- 只做字符级。词悦会逐字组合，够用；GoldenDict-ng 这类只对整词
+  `stem()` 的读取器需要词级 delta，等 GD-ng 支持 OpenCC 小篆转换后再跟进。
+- 小篆全部是非 BMP，CLI 不能验证；`verify_seal.py` 走
+  `hunspell_probe`（libhunspell API）。见上面的「验证」一节。
+
+### 兼容表意文字（可选）
+
+词悦不调 OpenCC，只走 Hunspell `stem()`。兼容形不要优先用 `.aff` 的
+`ICONV`，用 `.dic` 的 `st:` 更稳，也和 `zh_CN.dic` 现有的
+`不 st:不` / `不 st:不` 是同一套机制。
+
+```bash
+python3 generate_seal_dic.py --compat input   # 兼容形 -> 篆
+python3 generate_seal_dic.py --compat both    # 再加 篆 -> 兼容形
+```
+
+- `input`：加 `兼容形 st:篆`。词悦逐字组合，输入 `人力资源` 时 `力`
+  也能展开到篆。实测 +678 个 head、+701 条（30,058 条）。
+- `both`：再加 `篆 st:兼容形`，让只有兼容形词头的辞典也能被篆查询命中；
+  30,759 条，多目标 head 3,537。
+- 自动来源是 OpenCC 的 `CJK_Compatibility_Ideographs.txt`（1,002 条），
+  实际能落到篆上的兼容形 678 个；897 个有 NFKC 分解的字可自动，
+  12 个（U+FA0E/FA0F/FA11/FA13/FA14/FA1F/FA21/FA23/FA24/FA27/FA28/FA29）
+  没有分解，仍跳过。
+- 不默认开：篆表本身 0 个兼容形，问题只在输入侧；需要时再开。
+
+GoldenDict-ng 的内容辞典（MDX/DSL/ZIM）会把原文和 OpenCC 转换形都拿去查
+（`article_maker.cc` 传 `word + alts`，各自 `getArticle` 都查两者）；
+但 Hunspell 源忽略 `alts`（`hunspell.cc`），所以词悦这一侧只能靠 `.dic`
+的 `st:`。`.aff` 的 `ICONV` 也能用（`analyze_internal` 会做 `input_conv`），
+但它只解决输入方向，且 `zh_CN.dic` 现有 897 个兼容形词头，只加 `ICONV`
+会让那些词头不可达；因此不作为默认。
+
+本机 `/home/yx/GoldenDict/中文` 实测：16/48 个 MDX 有兼容形词头，共 909 个
+不同字（汉典 776、廣韻 782、古代汉语词典(第2版) 497、字源 333）；DSL 0；
+ZIM 只有 `﨑` U+FA11 等极少数。
+
+### 暂不做
+
+- 词级 delta、手工桥、文言替换（如 `源→𠫐`）。没有篆形的字直接跳过，
+  保持 pass-through。
+
+### 条目约定
+
+```text
+年 st:𾐡                 # 今 -> 篆
+𾐡 st:年                 # 篆 -> 今（现代标准）
+𾍹/Xx st:參             # 同 head 多目标：/Xx
+𾍹/Xx st:参
+𾍹/Xx st:曑
+```
+
+- `st:` 直接写传递闭包，不依赖 Hunspell 追链。
+- 现代 head 同时给简/繁两侧。
+- 93 个「一字多篆」默认全收；`--preferred-only` 只取首选篆形。
+- 日本新字体只写 `新字体 st:篆`，不写反向，避免 `篆 → 日文` 污染中文查询。
+
 ## 已知边界
 
 - 只覆盖**单字表里出现过**的字；表里没有的字保持原样，不会自行发明映射。

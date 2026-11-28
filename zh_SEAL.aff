@@ -1,0 +1,9 @@
+SET UTF-8
+LANG zh
+FLAG long
+# 没有 affix 规则。`/Xx` 是未定义的兼容旗标，用来让同一 head 的多目标
+# 在 hunspell 1.7.3–1.7.6 上不被去重（见 README「同一个 head 多行为
+# 什么带 /Xx」）。字符级词头不含 `/`，所以不需要 ICONV/OCONV。
+# 兼容表意文字走 .dic 的 compat st:（--compat），不走 ICONV：
+# zh_CN.dic 已有兼容形词头，ICONV 只解决输入方向，反而会让那些词头
+# 不可达。

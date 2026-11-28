@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 words.txt
 zh_CN_full.*
+seal_map.json

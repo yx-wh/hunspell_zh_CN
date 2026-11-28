@@ -1,0 +1,11 @@
+{
+  "_readme": [
+    "现代标准字 -> 《說文》隸定字的补充桥。只有 build_seal_data.py --bridge-mode extended 才读。",
+    "默认留空：先以 OpenCC 的 SealVariants.txt 为准，等 OpenCC 上游补全；届时本文件可以整份删掉。",
+    "每条必须是单字；mckj 必须在 OpenCC SealCharacters.txt 的目标集合里，否则会被跳过并告警。",
+    "只收「同一个字」的隸定/异写，不收通假、假借、古今字（如 他 -> 佗）。",
+    "示例格式（不要直接照抄，需按《說文》复核）：",
+    "  {\"trad\": \"參\", \"mckj\": \"曑\", \"source\": \"manual\", \"note\": \"《說文》晶部\"}"
+  ],
+  "entries": []
+}
